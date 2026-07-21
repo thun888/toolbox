@@ -1,0 +1,820 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>JSON Schema 生成器</title>
+  <link rel="stylesheet" href="https://static.hzchu.top/mdui@2/mdui.css">
+  <script src="https://static.hzchu.top/mdui@2/mdui.global.js"></script>
+  <link href="/assets/css/icons.css" rel="stylesheet" />
+  <link rel="icon" type="image/x-icon" href="/favicon.ico">
+  <style>
+    :root {
+      --bg-a: #f5f2ff;
+      --bg-b: #e8f4ff;
+      --bg-c: #fff7ea;
+      --mono: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      color: var(--mdui-color-on-surface);
+      background:
+        radial-gradient(900px 500px at 8% -8%, var(--bg-a), transparent),
+        radial-gradient(900px 500px at 95% 0%, var(--bg-b), transparent),
+        linear-gradient(135deg, var(--bg-c), var(--mdui-color-surface));
+    }
+
+    .container {
+      width: min(1400px, calc(100vw - 32px));
+      margin: 0 auto;
+      padding: 24px 0 32px;
+      display: grid;
+      gap: 16px;
+      animation: fade-up .36s ease-out;
+    }
+
+    .hero {
+      padding: 22px 24px;
+      border-radius: 26px;
+      background: linear-gradient(140deg,
+        color-mix(in srgb, var(--mdui-color-primary-container) 82%, white 18%),
+        color-mix(in srgb, var(--mdui-color-tertiary-container) 78%, white 22%));
+      box-shadow: 0 12px 36px color-mix(in srgb, black 10%, transparent);
+    }
+
+    .hero h1 {
+      margin: 0;
+      font-size: clamp(1.5rem, 2.4vw, 2.35rem);
+      letter-spacing: .2px;
+    }
+
+    .hero p {
+      margin: 8px 0 0;
+      color: var(--mdui-color-on-secondary-container);
+      line-height: 1.6;
+    }
+
+    .layout {
+      display: grid;
+      grid-template-columns: 1.1fr .9fr;
+      gap: 16px;
+      align-items: start;
+    }
+
+    .stack {
+      display: grid;
+      gap: 16px;
+    }
+
+    .card {
+      border-radius: 22px;
+      overflow: hidden;
+    }
+
+    .card-body {
+      padding: 18px;
+      display: grid;
+      gap: 14px;
+    }
+
+    .section-title {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin: 0;
+      font-size: 1rem;
+      color: var(--mdui-color-on-surface-variant);
+    }
+
+    .hint {
+      font-size: .85rem;
+      color: var(--mdui-color-on-surface-variant);
+    }
+
+    .json-tools,
+    .schema-tools,
+    .row-actions,
+    .status {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+    }
+
+    .field-stack {
+      display: grid;
+      gap: 12px;
+    }
+
+    .field-row {
+      display: grid;
+      grid-template-columns: 1.05fr .8fr 1fr .9fr auto;
+      gap: 10px;
+      align-items: start;
+      padding: 12px;
+      border-radius: 18px;
+      background: color-mix(in srgb, var(--mdui-color-surface-container) 80%, white 20%);
+      border: 1px solid color-mix(in srgb, var(--mdui-color-outline) 18%, transparent);
+    }
+
+    .field-row label {
+      display: grid;
+      gap: 6px;
+      font-size: .78rem;
+      color: var(--mdui-color-on-surface-variant);
+    }
+
+    .field-row input,
+    .field-row select,
+    .field-row textarea {
+      width: 100%;
+      border-radius: 14px;
+      border: 1px solid color-mix(in srgb, var(--mdui-color-outline) 28%, transparent);
+      background: var(--mdui-color-surface);
+      color: var(--mdui-color-on-surface);
+      padding: 11px 12px;
+      font: inherit;
+      outline: none;
+      transition: border-color .15s ease, box-shadow .15s ease;
+    }
+
+    .field-row input:focus,
+    .field-row select:focus,
+    .field-row textarea:focus {
+      border-color: var(--mdui-color-primary);
+      box-shadow: 0 0 0 3px color-mix(in srgb, var(--mdui-color-primary) 18%, transparent);
+    }
+
+    .field-row textarea {
+      min-height: 44px;
+      resize: vertical;
+    }
+
+    .toggle-wrap {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding-top: 24px;
+      white-space: nowrap;
+    }
+
+    .toggle-wrap input {
+      width: 18px;
+      height: 18px;
+      accent-color: var(--mdui-color-primary);
+    }
+
+    .output-wrap {
+      display: grid;
+      gap: 10px;
+    }
+
+    .output-meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .output-meta .left,
+    .output-meta .right {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+    }
+
+    .status-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 8px 12px;
+      border-radius: 999px;
+      background: color-mix(in srgb, var(--mdui-color-secondary-container) 72%, white 28%);
+      color: var(--mdui-color-on-secondary-container);
+      font-size: .88rem;
+    }
+
+    .schema-editor {
+      width: 100%;
+      min-height: 380px;
+      border-radius: 18px;
+      border: 1px solid color-mix(in srgb, var(--mdui-color-outline) 24%, transparent);
+      background: color-mix(in srgb, var(--mdui-color-surface-container) 80%, white 20%);
+      color: var(--mdui-color-on-surface);
+      padding: 14px 16px;
+      font: 500 0.92rem/1.6 var(--mono);
+      resize: vertical;
+      outline: none;
+    }
+
+    .schema-editor:focus {
+      border-color: var(--mdui-color-primary);
+      box-shadow: 0 0 0 3px color-mix(in srgb, var(--mdui-color-primary) 18%, transparent);
+    }
+
+    .empty-tip {
+      padding: 12px 14px;
+      border-radius: 14px;
+      background: color-mix(in srgb, var(--mdui-color-surface-container-high) 75%, white 25%);
+      color: var(--mdui-color-on-surface-variant);
+      font-size: .9rem;
+      line-height: 1.6;
+    }
+
+    @keyframes fade-up {
+      from { opacity: 0; transform: translateY(8px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    @media (max-width: 1120px) {
+      .layout {
+        grid-template-columns: 1fr;
+      }
+
+      .field-row {
+        grid-template-columns: 1fr 1fr;
+      }
+    }
+
+    @media (max-width: 720px) {
+      .container {
+        width: min(100vw - 20px, 100vw);
+        padding-top: 14px;
+      }
+
+      .hero,
+      .card-body {
+        padding-left: 14px;
+        padding-right: 14px;
+      }
+
+      .field-row {
+        grid-template-columns: 1fr;
+      }
+
+      .toggle-wrap {
+        padding-top: 0;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main class="container">
+    <section class="hero">
+      <h1>JSON Schema 生成器</h1>
+      <p>把 JSON 粘贴进来就能自动推断 Schema，也可以通过右侧字段面板手动点击生成。适合接口草稿、表单校验和数据结构对齐。</p>
+    </section>
+
+    <div class="layout">
+      <section class="stack">
+        <mdui-card variant="elevated" class="card">
+          <div class="card-body">
+            <div class="section-title">
+              <span>JSON 输入</span>
+              <span class="hint">支持对象、数组、嵌套结构</span>
+            </div>
+            <mdui-text-field id="jsonInput" rows="16" autosize placeholder="在这里粘贴 JSON，然后点击生成"></mdui-text-field>
+            <div class="json-tools">
+              <mdui-button variant="outlined" icon="description" id="loadExampleBtn">插入示例</mdui-button>
+              <mdui-button variant="filled" icon="auto_awesome" id="inferBtn">从 JSON 生成</mdui-button>
+              <mdui-button variant="text" icon="delete" id="clearJsonBtn">清空</mdui-button>
+            </div>
+            <div class="empty-tip" id="jsonHint">提示：JSON 解析失败时会在这里显示错误，输出区保持不变。</div>
+          </div>
+        </mdui-card>
+
+        <mdui-card variant="elevated" class="card">
+          <div class="card-body">
+            <div class="section-title">
+              <span>手动字段</span>
+              <span class="hint">点击添加字段，适合从零搭 Schema</span>
+            </div>
+            <div class="schema-tools">
+              <mdui-text-field id="schemaTitle" label="标题" placeholder="例如：UserProfile"></mdui-text-field>
+              <mdui-text-field id="schemaDescription" label="描述" placeholder="例如：用户资料结构"></mdui-text-field>
+            </div>
+            <div class="row-actions">
+              <mdui-button variant="outlined" icon="add" id="addFieldBtn">添加字段</mdui-button>
+              <mdui-button variant="filled" icon="build" id="manualGenerateBtn">手动生成</mdui-button>
+              <mdui-button variant="text" icon="refresh" id="resetFieldsBtn">重置字段</mdui-button>
+            </div>
+            <div class="field-stack" id="fieldStack"></div>
+            <div class="empty-tip">字段类型支持 string、number、integer、boolean、object、array、null。数组字段可填写 items 类型。</div>
+          </div>
+        </mdui-card>
+      </section>
+
+      <section class="stack">
+        <mdui-card variant="elevated" class="card">
+          <div class="card-body output-wrap">
+            <div class="output-meta">
+              <div class="left">
+                <span class="section-title" style="margin:0;">输出 Schema</span>
+                <span class="status-chip" id="statusChip">等待生成</span>
+              </div>
+              <div class="right">
+                <mdui-button variant="outlined" icon="content_copy" id="copyBtn">复制</mdui-button>
+                <mdui-button variant="text" icon="download" id="downloadBtn">下载</mdui-button>
+              </div>
+            </div>
+            <textarea id="schemaOutput" class="schema-editor" readonly placeholder="生成的 JSON Schema 会显示在这里"></textarea>
+          </div>
+        </mdui-card>
+
+        <mdui-card variant="elevated" class="card">
+          <div class="card-body">
+            <div class="section-title">
+              <span>结果摘要</span>
+              <span class="hint">自动统计结构信息</span>
+            </div>
+            <div class="status">
+              <span class="status-chip" id="typeChip">类型：-</span>
+              <span class="status-chip" id="propChip">字段：0</span>
+              <span class="status-chip" id="reqChip">必填：0</span>
+              <span class="status-chip" id="depthChip">层级：0</span>
+            </div>
+            <div class="empty-tip" id="summaryTip">先生成一次 Schema，这里会显示当前结构摘要。</div>
+          </div>
+        </mdui-card>
+      </section>
+    </div>
+  </main>
+
+  <script>
+    const jsonInput = document.getElementById('jsonInput');
+    const jsonHint = document.getElementById('jsonHint');
+    const schemaOutput = document.getElementById('schemaOutput');
+    const statusChip = document.getElementById('statusChip');
+    const typeChip = document.getElementById('typeChip');
+    const propChip = document.getElementById('propChip');
+    const reqChip = document.getElementById('reqChip');
+    const depthChip = document.getElementById('depthChip');
+    const summaryTip = document.getElementById('summaryTip');
+    const fieldStack = document.getElementById('fieldStack');
+
+    const exampleJson = {
+      id: 1001,
+      name: '张三',
+      active: true,
+      score: 98.5,
+      tags: ['alpha', 'beta'],
+      profile: {
+        email: 'zhangsan@example.com',
+        age: 20,
+        meta: null
+      }
+    };
+
+    const fieldTemplates = [
+      { name: 'name', type: 'string', description: '字段名', required: true, defaultValue: '' },
+      { name: 'age', type: 'integer', description: '字段年龄', required: false, defaultValue: '' }
+    ];
+
+    function prettyPrint(value) {
+      return JSON.stringify(value, null, 2);
+    }
+
+    function setStatus(message, isError = false) {
+      statusChip.textContent = message;
+      statusChip.style.background = isError
+        ? 'color-mix(in srgb, var(--mdui-color-error-container) 72%, white 28%)'
+        : 'color-mix(in srgb, var(--mdui-color-secondary-container) 72%, white 28%)';
+      statusChip.style.color = isError ? 'var(--mdui-color-on-error-container)' : 'var(--mdui-color-on-secondary-container)';
+    }
+
+    function inferType(value) {
+      if (value === null) return 'null';
+      if (Array.isArray(value)) return 'array';
+      if (typeof value === 'string') return 'string';
+      if (typeof value === 'boolean') return 'boolean';
+      if (typeof value === 'number') return Number.isInteger(value) ? 'integer' : 'number';
+      if (typeof value === 'object') return 'object';
+      return 'string';
+    }
+
+    function combineSchemas(schemaList) {
+      const schemas = schemaList.filter(Boolean);
+      if (!schemas.length) {
+        return {};
+      }
+
+      const typeList = [...new Set(schemas.flatMap((schema) => {
+        if (!schema.type) return [];
+        return Array.isArray(schema.type) ? schema.type : [schema.type];
+      }))];
+
+      if (typeList.length > 1) {
+        return { anyOf: schemas };
+      }
+
+      const type = typeList[0];
+
+      if (type === 'object') {
+        const properties = {};
+        const requiredCounts = new Map();
+        const schemaCount = schemas.length;
+
+        schemas.forEach((schema) => {
+          const currentProperties = schema.properties || {};
+          const currentRequired = new Set(schema.required || []);
+
+          Object.entries(currentProperties).forEach(([key, childSchema]) => {
+            if (!properties[key]) {
+              properties[key] = childSchema;
+            } else {
+              properties[key] = combineSchemas([properties[key], childSchema]);
+            }
+            const counter = requiredCounts.get(key) || { exist: 0, required: 0 };
+            counter.exist += 1;
+            if (currentRequired.has(key)) counter.required += 1;
+            requiredCounts.set(key, counter);
+          });
+        });
+
+        const required = [...requiredCounts.entries()]
+          .filter(([, count]) => count.exist === schemaCount && count.required === schemaCount)
+          .map(([key]) => key)
+          .sort();
+
+        return {
+          type: 'object',
+          properties,
+          required,
+          additionalProperties: false
+        };
+      }
+
+      if (type === 'array') {
+        const items = schemas
+          .map((schema) => schema.items)
+          .filter(Boolean);
+        return {
+          type: 'array',
+          items: items.length ? combineSchemas(items) : {}
+        };
+      }
+
+      return { type };
+    }
+
+    function inferSchemaFromValue(value) {
+      const type = inferType(value);
+
+      if (type === 'array') {
+        if (!value.length) {
+          return { type: 'array', items: {} };
+        }
+        return {
+          type: 'array',
+          items: combineSchemas(value.map((item) => inferSchemaFromValue(item)))
+        };
+      }
+
+      if (type === 'object') {
+        const properties = {};
+        const required = [];
+
+        Object.entries(value).forEach(([key, childValue]) => {
+          properties[key] = inferSchemaFromValue(childValue);
+          required.push(key);
+        });
+
+        return {
+          type: 'object',
+          properties,
+          required,
+          additionalProperties: false
+        };
+      }
+
+      return { type };
+    }
+
+    function parseLiteral(text) {
+      if (text === '') return undefined;
+      if (text === 'null') return null;
+      if (text === 'true') return true;
+      if (text === 'false') return false;
+      if (!Number.isNaN(Number(text)) && /^-?(?:\d+\.?\d*|\.\d+)$/.test(text)) {
+        return Number(text);
+      }
+      try {
+        return JSON.parse(text);
+      } catch {
+        return text;
+      }
+    }
+
+    function inferDepth(schema, depth = 1) {
+      if (!schema || typeof schema !== 'object') {
+        return depth;
+      }
+
+      if (schema.type === 'object') {
+        const children = Object.values(schema.properties || {});
+        if (!children.length) return depth;
+        return Math.max(depth, ...children.map((child) => inferDepth(child, depth + 1)));
+      }
+
+      if (schema.type === 'array' && schema.items) {
+        return Math.max(depth, inferDepth(schema.items, depth + 1));
+      }
+
+      if (schema.anyOf) {
+        return Math.max(depth, ...schema.anyOf.map((child) => inferDepth(child, depth)));
+      }
+
+      return depth;
+    }
+
+    function countProperties(schema) {
+      if (!schema || typeof schema !== 'object') return 0;
+      if (schema.type === 'object') {
+        const properties = Object.values(schema.properties || {});
+        return Object.keys(schema.properties || {}).length + properties.reduce((sum, child) => sum + countProperties(child), 0);
+      }
+      if (schema.type === 'array' && schema.items) return countProperties(schema.items);
+      if (schema.anyOf) return schema.anyOf.reduce((sum, child) => sum + countProperties(child), 0);
+      return 0;
+    }
+
+    function countRequired(schema) {
+      if (!schema || typeof schema !== 'object') return 0;
+      let total = Array.isArray(schema.required) ? schema.required.length : 0;
+      if (schema.type === 'object' && schema.properties) {
+        total += Object.values(schema.properties).reduce((sum, child) => sum + countRequired(child), 0);
+      }
+      if (schema.type === 'array' && schema.items) {
+        total += countRequired(schema.items);
+      }
+      if (schema.anyOf) {
+        total += schema.anyOf.reduce((sum, child) => sum + countRequired(child), 0);
+      }
+      return total;
+    }
+
+    function updateSummary(schema) {
+      const rootType = Array.isArray(schema.type) ? schema.type.join('|') : (schema.type || '-');
+      typeChip.textContent = `类型：${rootType}`;
+      propChip.textContent = `字段：${countProperties(schema)}`;
+      reqChip.textContent = `必填：${countRequired(schema)}`;
+      depthChip.textContent = `层级：${inferDepth(schema)}`;
+      summaryTip.textContent = schema.title
+        ? `当前 Schema 标题为 ${schema.title}，结构已生成完成。`
+        : '当前 Schema 已生成完成。';
+    }
+
+    function renderSchema(schema, statusText) {
+      schemaOutput.value = prettyPrint(schema);
+      setStatus(statusText || '已生成');
+      updateSummary(schema);
+    }
+
+    function generateFromJson() {
+      const raw = jsonInput.value.trim();
+      if (!raw) {
+        jsonHint.textContent = '请输入 JSON 后再生成。';
+        setStatus('未输入 JSON', true);
+        return;
+      }
+
+      try {
+        const value = JSON.parse(raw);
+        const schema = inferSchemaFromValue(value);
+        schema.$schema = 'https://json-schema.org/draft/2020-12/schema';
+        if (schema.type === 'object' && !schema.title) {
+          schema.title = 'GeneratedSchema';
+        }
+        renderSchema(schema, '已从 JSON 生成');
+        jsonHint.textContent = 'JSON 解析成功，Schema 已更新。';
+      } catch (error) {
+        jsonHint.textContent = `解析失败：${error.message}`;
+        setStatus('JSON 解析失败', true);
+      }
+    }
+
+    function buildManualSchema() {
+      const title = document.getElementById('schemaTitle').value.trim();
+      const description = document.getElementById('schemaDescription').value.trim();
+      const schema = {
+        $schema: 'https://json-schema.org/draft/2020-12/schema',
+        type: 'object',
+        properties: {},
+        additionalProperties: false
+      };
+
+      if (title) schema.title = title;
+      if (description) schema.description = description;
+
+      const required = [];
+
+      [...fieldStack.querySelectorAll('.field-row')].forEach((row) => {
+        const name = row.querySelector('[data-field="name"]').value.trim();
+        const type = row.querySelector('[data-field="type"]').value;
+        const descriptionText = row.querySelector('[data-field="description"]').value.trim();
+        const defaultText = row.querySelector('[data-field="default"]').value.trim();
+        const enumText = row.querySelector('[data-field="enum"]').value.trim();
+        const isRequired = row.querySelector('[data-field="required"]').checked;
+        const itemsSelect = row.querySelector('[data-field="itemsType"]');
+
+        if (!name) return;
+
+        const propertySchema = type === 'array'
+          ? { type: 'array', items: { type: itemsSelect ? itemsSelect.value : 'string' } }
+          : { type };
+
+        if (descriptionText) propertySchema.description = descriptionText;
+
+        const defaultValue = parseLiteral(defaultText);
+        if (defaultValue !== undefined) propertySchema.default = defaultValue;
+
+        if (enumText) {
+          propertySchema.enum = enumText.split(',').map((item) => parseLiteral(item.trim())).filter((item) => item !== undefined);
+        }
+
+        schema.properties[name] = propertySchema;
+        if (isRequired) required.push(name);
+      });
+
+      if (required.length) {
+        schema.required = required;
+      }
+
+      if (!schema.title) schema.title = 'ManualSchema';
+      return schema;
+    }
+
+    function createFieldRow(template = {}) {
+      const row = document.createElement('div');
+      row.className = 'field-row';
+
+      const nameLabel = document.createElement('label');
+      nameLabel.textContent = '字段名';
+      const nameInput = document.createElement('input');
+      nameInput.type = 'text';
+      nameInput.placeholder = '例如：name';
+      nameInput.dataset.field = 'name';
+      nameInput.value = template.name || '';
+      nameLabel.appendChild(nameInput);
+
+      const typeLabel = document.createElement('label');
+      typeLabel.textContent = '类型';
+      const typeSelect = document.createElement('select');
+      typeSelect.dataset.field = 'type';
+      ['string', 'number', 'integer', 'boolean', 'object', 'array', 'null'].forEach((type) => {
+        const option = document.createElement('option');
+        option.value = type;
+        option.textContent = type;
+        typeSelect.appendChild(option);
+      });
+      typeSelect.value = template.type || 'string';
+      typeLabel.appendChild(typeSelect);
+
+      const descLabel = document.createElement('label');
+      descLabel.textContent = '描述';
+      const descInput = document.createElement('textarea');
+      descInput.dataset.field = 'description';
+      descInput.placeholder = '字段说明';
+      descInput.value = template.description || '';
+      descLabel.appendChild(descInput);
+
+      const valueLabel = document.createElement('label');
+      valueLabel.textContent = '默认值 / 枚举';
+      const defaultInput = document.createElement('input');
+      defaultInput.type = 'text';
+      defaultInput.dataset.field = 'default';
+      defaultInput.placeholder = '默认值';
+      defaultInput.value = template.defaultValue || '';
+      const enumInput = document.createElement('input');
+      enumInput.type = 'text';
+      enumInput.dataset.field = 'enum';
+      enumInput.placeholder = '枚举值，逗号分隔';
+      valueLabel.appendChild(defaultInput);
+      valueLabel.appendChild(enumInput);
+
+      const actionWrap = document.createElement('div');
+      actionWrap.className = 'toggle-wrap';
+      const requiredLabel = document.createElement('label');
+      requiredLabel.style.display = 'flex';
+      requiredLabel.style.alignItems = 'center';
+      requiredLabel.style.gap = '8px';
+      requiredLabel.style.margin = '0';
+      const requiredInput = document.createElement('input');
+      requiredInput.type = 'checkbox';
+      requiredInput.dataset.field = 'required';
+      requiredInput.checked = Boolean(template.required);
+      const requiredText = document.createElement('span');
+      requiredText.textContent = '必填';
+      requiredLabel.appendChild(requiredInput);
+      requiredLabel.appendChild(requiredText);
+
+      const removeBtn = document.createElement('button');
+      removeBtn.type = 'button';
+      removeBtn.textContent = '移除';
+      removeBtn.style.border = 'none';
+      removeBtn.style.background = 'transparent';
+      removeBtn.style.color = 'var(--mdui-color-error)';
+      removeBtn.style.cursor = 'pointer';
+      removeBtn.style.font = 'inherit';
+      removeBtn.style.padding = '8px 0';
+
+      actionWrap.appendChild(requiredLabel);
+      actionWrap.appendChild(removeBtn);
+
+      row.appendChild(nameLabel);
+      row.appendChild(typeLabel);
+      row.appendChild(descLabel);
+      row.appendChild(valueLabel);
+      row.appendChild(actionWrap);
+
+      function syncArrayField() {
+        const existing = row.querySelector('[data-field="itemsType"]');
+        if (typeSelect.value === 'array') {
+          if (!existing) {
+            const itemsLabel = document.createElement('label');
+            itemsLabel.textContent = 'items 类型';
+            const itemsSelect = document.createElement('select');
+            itemsSelect.dataset.field = 'itemsType';
+            ['string', 'number', 'integer', 'boolean', 'object', 'array', 'null'].forEach((type) => {
+              const option = document.createElement('option');
+              option.value = type;
+              option.textContent = type;
+              itemsSelect.appendChild(option);
+            });
+            itemsSelect.value = template.itemsType || 'string';
+            itemsLabel.appendChild(itemsSelect);
+            row.insertBefore(itemsLabel, actionWrap);
+          }
+          defaultInput.placeholder = '默认数组值，例如 [1,2]';
+        } else if (existing) {
+          existing.closest('label').remove();
+          defaultInput.placeholder = '默认值';
+        }
+      }
+
+      typeSelect.addEventListener('change', syncArrayField);
+      removeBtn.addEventListener('click', () => row.remove());
+      syncArrayField();
+      return row;
+    }
+
+    function resetManualFields() {
+      fieldStack.innerHTML = '';
+      fieldTemplates.forEach((template) => fieldStack.appendChild(createFieldRow(template)));
+    }
+
+    function copyOutput() {
+      if (!schemaOutput.value.trim()) return;
+      navigator.clipboard.writeText(schemaOutput.value)
+        .then(() => setStatus('已复制到剪贴板'))
+        .catch(() => setStatus('复制失败', true));
+    }
+
+    function downloadSchema() {
+      if (!schemaOutput.value.trim()) return;
+      const blob = new Blob([schemaOutput.value], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'schema.json';
+      link.click();
+      URL.revokeObjectURL(url);
+      setStatus('已下载 schema.json');
+    }
+
+    document.getElementById('loadExampleBtn').addEventListener('click', () => {
+      jsonInput.value = prettyPrint(exampleJson);
+      jsonHint.textContent = '示例 JSON 已插入，可以直接点击生成。';
+      setStatus('已插入示例');
+    });
+
+    document.getElementById('inferBtn').addEventListener('click', generateFromJson);
+    document.getElementById('clearJsonBtn').addEventListener('click', () => {
+      jsonInput.value = '';
+      jsonHint.textContent = '已清空 JSON 输入。';
+      setStatus('JSON 已清空');
+    });
+    document.getElementById('addFieldBtn').addEventListener('click', () => fieldStack.appendChild(createFieldRow()));
+    document.getElementById('manualGenerateBtn').addEventListener('click', () => renderSchema(buildManualSchema(), '已从手动字段生成'));
+    document.getElementById('resetFieldsBtn').addEventListener('click', () => {
+      resetManualFields();
+      setStatus('字段已重置');
+    });
+    document.getElementById('copyBtn').addEventListener('click', copyOutput);
+    document.getElementById('downloadBtn').addEventListener('click', downloadSchema);
+
+    resetManualFields();
+    jsonInput.value = prettyPrint(exampleJson);
+    generateFromJson();
+  </script>
+</body>
+</html>
