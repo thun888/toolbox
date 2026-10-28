@@ -26,8 +26,12 @@
                 "title": "JSON Schema 生成器",
                 "description": "粘贴 JSON 自动推断 Schema，也可通过字段面板手动生成。",
                 "url": "html/JSON Schema 生成器/index.html"
+            },
+            {
+                "title": "在线证书生成器",
+                "description": "在线生成tls证书，支持自签名证书和CA签发证书。",
+                "url": "https://make-cert.tools.hzchu.top"
             }
-            
         ]
     },
     {
