@@ -43,6 +43,11 @@
                 "url": "html/矩阵乘法动态演示/index.html"
             },
             {
+                "title": "im2col 卷积可视化",
+                "description": "将卷积滑动窗口重排为 im2col 矩阵并转化为 GEMM，动态演示 NCHW→GEMM 的内存重排与像素双向拷贝映射。",
+                "url": "html/im2col-卷积可视化/index.html"
+            },
+            {
                 "title": "可视化展示浮点数或整型",
                 "description": "可视化展示浮点数或整型在内存中二进制的存储状态",
                 "url": "html/可视化展示浮点数或整型/index.html"

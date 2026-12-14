@@ -1,0 +1,1124 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>im2col (Image to Column) 算子内存重排与 GEMM 可视化</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'system-ui', 'sans-serif'],
+            mono: ['JetBrains Mono', 'monospace'],
+          },
+          colors: {
+            bgBase: '#0B0F17',
+            bgPanel: '#111827',
+            bgCard: '#161F30',
+            borderSubtle: '#1F2937',
+            neonGreen: '#00FF88',
+            neonCyan: '#00D8FF',
+            neonAmber: '#FFB020',
+            neonPurple: '#A855F7',
+          }
+        }
+      }
+    }
+  </script>
+  <style>
+    body {
+      background-color: #0B0F17;
+      color: #E5E7EB;
+      overflow-x: hidden;
+    }
+    /* 自定义滚动条 */
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #0B0F17;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #283548;
+      border-radius: 9999px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #3B4D68;
+    }
+    /* 单元格动态高亮与过渡 */
+    .cell-transition {
+      transition: all 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .glow-green {
+      box-shadow: 0 0 14px rgba(0, 255, 136, 0.35), inset 0 0 8px rgba(0, 255, 136, 0.2);
+    }
+    .glow-cyan {
+      box-shadow: 0 0 14px rgba(0, 216, 255, 0.35), inset 0 0 8px rgba(0, 216, 255, 0.2);
+    }
+    .glow-amber {
+      box-shadow: 0 0 16px rgba(255, 176, 32, 0.45), inset 0 0 8px rgba(255, 176, 32, 0.25);
+    }
+    /* 科技网格背景纹理 */
+    .bg-grid-pattern {
+      background-image: 
+        linear-gradient(to right, rgba(31, 41, 55, 0.25) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(31, 41, 55, 0.25) 1px, transparent 1px);
+      background-size: 24px 24px;
+    }
+    input[type="range"] {
+      accent-color: #00FF88;
+    }
+  </style>
+</head>
+<body class="min-h-screen bg-grid-pattern font-sans antialiased selection:bg-neonGreen/20 selection:text-neonGreen flex flex-col">
+
+  <!-- 顶部导航与系统状态栏 -->
+  <header class="border-b border-borderSubtle bg-bgPanel/90 backdrop-blur-md sticky top-0 z-30">
+    <div class="max-w-[1600px] mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-4">
+      <div class="flex items-center gap-3">
+        <div class="w-9 h-9 rounded-lg bg-neonGreen/10 border border-neonGreen/40 flex items-center justify-center text-neonGreen font-mono font-bold text-sm glow-green">
+          i2c
+        </div>
+        <div>
+          <div class="flex items-center gap-2">
+            <h1 class="text-base sm:text-lg font-bold tracking-tight text-white">im2col 算子内存重排与 GEMM 可视化</h1>
+            <span class="hidden sm:inline-flex items-center px-2 py-0.5 rounded text-[11px] font-mono bg-neonCyan/10 text-neonCyan border border-neonCyan/30">
+              NCHW → GEMM
+            </span>
+          </div>
+          <p class="text-xs text-gray-400">将滑动窗口卷积转化为连续通用矩阵乘法 · 支持双向像素拷贝追踪</p>
+        </div>
+      </div>
+
+      <!-- 步进播放控制区 -->
+      <div class="flex flex-wrap items-center gap-2 sm:gap-3 bg-bgBase/90 border border-borderSubtle px-3 py-1.5 rounded-xl">
+        <button id="btnPrev" class="px-2.5 py-1.5 rounded-lg bg-bgCard hover:bg-gray-800 border border-gray-700 text-xs font-medium text-gray-200 flex items-center gap-1 transition active:scale-95" title="上一步 (左方向键)">
+          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"/></svg>
+          <span>上一步</span>
+        </button>
+
+        <button id="btnPlay" class="px-3 py-1.5 rounded-lg bg-neonGreen/15 hover:bg-neonGreen/25 border border-neonGreen/50 text-xs font-semibold text-neonGreen flex items-center gap-1.5 transition active:scale-95">
+          <span id="playIcon">▶</span>
+          <span id="playText">自动播放</span>
+        </button>
+
+        <button id="btnNext" class="px-2.5 py-1.5 rounded-lg bg-bgCard hover:bg-gray-800 border border-gray-700 text-xs font-medium text-gray-200 flex items-center gap-1 transition active:scale-95" title="下一步 (右方向键)">
+          <span>下一步</span>
+          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>
+        </button>
+
+        <div class="h-4 w-[1px] bg-gray-800 mx-0.5"></div>
+
+        <div class="flex items-center gap-2">
+          <input id="stepSlider" type="range" min="0" max="8" value="0" class="w-20 sm:w-28 cursor-pointer" />
+          <span id="stepIndicator" class="font-mono text-xs font-semibold text-neonGreen min-w-[76px] text-right">
+            Step 1 / 9
+          </span>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- 参数配置与维度数学公式面板 -->
+  <section class="max-w-[1600px] w-full mx-auto px-4 sm:px-6 pt-4">
+    <div class="grid grid-cols-1 xl:grid-cols-12 gap-4">
+      
+      <!-- 左侧：张量与超参数配置器 -->
+      <div class="xl:col-span-7 bg-bgPanel border border-borderSubtle rounded-xl p-4 flex flex-col justify-between gap-3">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-gray-800/80 pb-2.5">
+          <div class="flex items-center gap-2">
+            <span class="w-2 h-2 rounded-full bg-neonGreen"></span>
+            <h2 class="text-xs font-semibold uppercase tracking-wider text-gray-300">卷积超参数配置 (Conv2D Hyperparameters)</h2>
+          </div>
+          <div class="flex items-center gap-2">
+            <button id="btnSeqValues" class="px-2.5 py-1 rounded-lg bg-neonCyan/10 hover:bg-neonCyan/20 border border-neonCyan/40 text-neonCyan text-xs font-medium transition">
+              顺序递增 (1, 2, 3...)
+            </button>
+            <button id="btnRandValues" class="px-2.5 py-1 rounded-lg bg-bgCard hover:bg-gray-800 border border-gray-700 text-gray-300 text-xs font-medium transition">
+              随机生成数值
+            </button>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-2 sm:grid-cols-5 gap-3">
+          <!-- 输入尺寸 HxW -->
+          <div class="bg-bgBase/80 border border-gray-800 rounded-lg p-2.5">
+            <label class="block text-[11px] text-gray-400 mb-1.5 font-mono">输入尺寸 (H × W)</label>
+            <div class="grid grid-cols-3 gap-1" id="ctrlInputSize">
+              <button data-val="3" class="opt-btn py-1 rounded text-xs font-mono border border-gray-700 bg-bgCard text-gray-300 hover:border-gray-500">3×3</button>
+              <button data-val="4" class="opt-btn py-1 rounded text-xs font-mono border border-neonGreen bg-neonGreen/15 text-neonGreen font-semibold">4×4</button>
+              <button data-val="5" class="opt-btn py-1 rounded text-xs font-mono border border-gray-700 bg-bgCard text-gray-300 hover:border-gray-500">5×5</button>
+            </div>
+          </div>
+
+          <!-- 输入通道 C_in -->
+          <div class="bg-bgBase/80 border border-gray-800 rounded-lg p-2.5">
+            <label class="block text-[11px] text-gray-400 mb-1.5 font-mono">输入通道 (C_in)</label>
+            <div class="grid grid-cols-2 gap-1.5" id="ctrlChannels">
+              <button data-val="1" class="opt-btn py-1 rounded text-xs font-mono border border-gray-700 bg-bgCard text-gray-300 hover:border-gray-500">1 通道</button>
+              <button data-val="2" class="opt-btn py-1 rounded text-xs font-mono border border-neonGreen bg-neonGreen/15 text-neonGreen font-semibold">2 通道</button>
+            </div>
+          </div>
+
+          <!-- 卷积核尺寸 K -->
+          <div class="bg-bgBase/80 border border-gray-800 rounded-lg p-2.5">
+            <label class="block text-[11px] text-gray-400 mb-1.5 font-mono">卷积核 (K_h × K_w)</label>
+            <div class="grid grid-cols-2 gap-1.5" id="ctrlKernel">
+              <button data-val="2" class="opt-btn py-1 rounded text-xs font-mono border border-neonGreen bg-neonGreen/15 text-neonGreen font-semibold">2×2</button>
+              <button data-val="3" class="opt-btn py-1 rounded text-xs font-mono border border-gray-700 bg-bgCard text-gray-300 hover:border-gray-500">3×3</button>
+            </div>
+          </div>
+
+          <!-- 步长 Stride -->
+          <div class="bg-bgBase/80 border border-gray-800 rounded-lg p-2.5">
+            <label class="block text-[11px] text-gray-400 mb-1.5 font-mono">步长 (Stride)</label>
+            <div class="grid grid-cols-2 gap-1.5" id="ctrlStride">
+              <button data-val="1" class="opt-btn py-1 rounded text-xs font-mono border border-neonGreen bg-neonGreen/15 text-neonGreen font-semibold">S = 1</button>
+              <button data-val="2" class="opt-btn py-1 rounded text-xs font-mono border border-gray-700 bg-bgCard text-gray-300 hover:border-gray-500">S = 2</button>
+            </div>
+          </div>
+
+          <!-- 填充 Padding -->
+          <div class="col-span-2 sm:col-span-1 bg-bgBase/80 border border-gray-800 rounded-lg p-2.5">
+            <label class="block text-[11px] text-gray-400 mb-1.5 font-mono">填充 (Padding)</label>
+            <div class="grid grid-cols-2 gap-1.5" id="ctrlPadding">
+              <button data-val="0" class="opt-btn py-1 rounded text-xs font-mono border border-neonGreen bg-neonGreen/15 text-neonGreen font-semibold">P = 0</button>
+              <button data-val="1" class="opt-btn py-1 rounded text-xs font-mono border border-gray-700 bg-bgCard text-gray-300 hover:border-gray-500">P = 1</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 右侧：实时维度公式与内存膨胀监控面板 -->
+      <div class="xl:col-span-5 bg-bgPanel border border-borderSubtle rounded-xl p-4 flex flex-col justify-between gap-3">
+        <div class="flex items-center justify-between border-b border-gray-800/80 pb-2.5">
+          <div class="flex items-center gap-2">
+            <span class="w-2 h-2 rounded-full bg-neonCyan"></span>
+            <h2 class="text-xs font-semibold uppercase tracking-wider text-gray-300">张量维度推导与内存开销分析</h2>
+          </div>
+          <span class="text-[11px] font-mono text-gray-400">悬停任意单元格可追踪复制映射</span>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          <!-- 输出空间尺寸公式 -->
+          <div class="bg-bgBase/90 border border-gray-800 rounded-lg p-2.5 flex flex-col justify-between">
+            <div class="text-[11px] text-gray-400 font-mono">输出空间尺寸 (H_out × W_out)</div>
+            <div id="formulaOutputDim" class="text-sm font-mono font-bold text-neonCyan mt-1">
+              3 × 3 = 9 列
+            </div>
+            <div id="formulaOutputDetail" class="text-[10px] font-mono text-gray-500 mt-1">
+              ⌊(4 + 2×0 - 2)/1⌋ + 1 = 3
+            </div>
+          </div>
+
+          <!-- im2col 矩阵形状 -->
+          <div class="bg-bgBase/90 border border-gray-800 rounded-lg p-2.5 flex flex-col justify-between">
+            <div class="text-[11px] text-gray-400 font-mono">im2col 展开矩阵形状</div>
+            <div id="formulaColShape" class="text-sm font-mono font-bold text-neonGreen mt-1">
+              8 行 × 9 列
+            </div>
+            <div id="formulaColDetail" class="text-[10px] font-mono text-gray-500 mt-1">
+              (C_in·K²) × (H_out·W_out)
+            </div>
+          </div>
+
+          <!-- 内存膨胀倍率 -->
+          <div class="bg-bgBase/90 border border-gray-800 rounded-lg p-2.5 flex flex-col justify-between">
+            <div class="flex items-center justify-between">
+              <span class="text-[11px] text-gray-400 font-mono">内存膨胀倍率</span>
+              <span id="memoryBadge" class="px-1.5 py-0.2 rounded text-[10px] font-mono bg-neonAmber/15 text-neonAmber border border-neonAmber/30">
+                冗余拷贝
+              </span>
+            </div>
+            <div id="formulaMemRatio" class="text-sm font-mono font-bold text-neonAmber mt-1">
+              2.25× (72 / 32)
+            </div>
+            <div id="formulaMemDetail" class="text-[10px] font-mono text-gray-500 mt-1">
+              展开元素数 / 原始输入元素数
+            </div>
+          </div>
+        </div>
+      </div>
+
+    </div>
+  </section>
+
+  <!-- 核心三栏联动可视化工作区 -->
+  <main class="max-w-[1600px] w-full mx-auto px-4 sm:px-6 py-4 flex-1 grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+
+    <!-- 左栏：输入特征图 (Input Feature Map) -->
+    <section class="lg:col-span-4 bg-bgPanel border border-borderSubtle rounded-xl p-4 flex flex-col">
+      <div class="flex items-center justify-between border-b border-gray-800 pb-3 mb-3">
+        <div>
+          <h3 class="text-sm font-bold text-white flex items-center gap-2">
+            <span class="px-1.5 py-0.5 rounded bg-neonGreen/15 text-neonGreen font-mono text-xs">1</span>
+            输入特征图 (Input Tensor)
+          </h3>
+          <p id="inputTensorSub" class="text-xs text-gray-400 font-mono mt-0.5">Shape: [C=2, H=4, W=4]</p>
+        </div>
+        <div class="flex items-center gap-2 text-[11px] font-mono">
+          <span class="inline-flex items-center gap-1 text-gray-400">
+            <span class="w-2.5 h-2.5 rounded-sm border border-dashed border-gray-500 inline-block"></span> Pad=0
+          </span>
+          <span class="inline-flex items-center gap-1 text-neonGreen">
+            <span class="w-2.5 h-2.5 rounded-sm border border-neonGreen bg-neonGreen/20 inline-block"></span> 当前窗口
+          </span>
+        </div>
+      </div>
+
+      <!-- 悬停像素副本追踪提示条 -->
+      <div id="hoverTrackerBanner" class="mb-3 px-3 py-2 rounded-lg bg-bgBase border border-gray-800 text-xs font-mono text-gray-400 flex items-center justify-between min-h-[36px]">
+        <span>💡 将鼠标悬停在任意格子上查看双向拷贝追踪</span>
+      </div>
+
+      <!-- 特征图通道容器 -->
+      <div id="inputChannelsContainer" class="flex-1 flex flex-col justify-center gap-4 overflow-auto py-1">
+        <!-- 动态渲染 Channel 0, Channel 1 网格 -->
+      </div>
+    </section>
+
+    <!-- 中栏：im2col 展开矩阵 (Column Matrix) -->
+    <section class="lg:col-span-4 bg-bgPanel border border-borderSubtle rounded-xl p-4 flex flex-col">
+      <div class="flex items-center justify-between border-b border-gray-800 pb-3 mb-3">
+        <div>
+          <h3 class="text-sm font-bold text-white flex items-center gap-2">
+            <span class="px-1.5 py-0.5 rounded bg-neonCyan/15 text-neonCyan font-mono text-xs">2</span>
+            im2col 展开矩阵 (Col Matrix)
+          </h3>
+          <p id="colMatrixSub" class="text-xs text-gray-400 font-mono mt-0.5">Shape: [8 × 9] · 每列对应一个滑动窗口</p>
+        </div>
+        <div class="text-right font-mono text-[11px]">
+          <span class="text-neonCyan font-semibold" id="activeColLabel">当前列: Col #0</span>
+        </div>
+      </div>
+
+      <div class="mb-2.5 flex items-center justify-between text-[11px] text-gray-400 font-mono bg-bgBase/70 px-2.5 py-1.5 rounded-lg border border-gray-800/80">
+        <span>行: 通道×核内偏移 (c, kh, kw)</span>
+        <span>列: 输出位置 (oh, ow)</span>
+      </div>
+
+      <!-- im2col 二维表格容器 -->
+      <div class="flex-1 overflow-auto flex items-center justify-center bg-bgBase/50 rounded-xl border border-gray-800/90 p-2">
+        <div id="im2colMatrixContainer" class="inline-block">
+          <!-- 动态渲染 im2col 矩阵 -->
+        </div>
+      </div>
+    </section>
+
+    <!-- 右栏：卷积核权重与 GEMM 矩阵乘法 -->
+    <section class="lg:col-span-4 bg-bgPanel border border-borderSubtle rounded-xl p-4 flex flex-col justify-between gap-3">
+      <div>
+        <div class="flex items-center justify-between border-b border-gray-800 pb-3 mb-3">
+          <div>
+            <h3 class="text-sm font-bold text-white flex items-center gap-2">
+              <span class="px-1.5 py-0.5 rounded bg-neonPurple/15 text-neonPurple font-mono text-xs">3</span>
+              GEMM 矩阵乘法与输出特征图
+            </h3>
+            <p class="text-xs text-gray-400 font-mono mt-0.5">Y_flat = W_row × X_col (C_out = 2)</p>
+          </div>
+          <span class="px-2 py-0.5 rounded text-[11px] font-mono bg-neonPurple/10 text-neonPurple border border-neonPurple/30">
+            cuBLAS / SGEMM
+          </span>
+        </div>
+
+        <!-- 权重矩阵 W_row (2 × K_flat) -->
+        <div class="mb-3">
+          <div class="flex items-center justify-between text-xs font-mono mb-1.5">
+            <span class="text-gray-300 font-semibold">卷积核权重矩阵 W (2 × <span id="wColsCount">8</span>)</span>
+            <span class="text-[11px] text-gray-500">每行拉直一个 3D 卷积核</span>
+          </div>
+          <div class="overflow-x-auto bg-bgBase/80 border border-gray-800 rounded-lg p-2">
+            <div id="kernelMatrixContainer"></div>
+          </div>
+        </div>
+
+        <!-- 当前列点积计算公式分解 -->
+        <div class="bg-bgBase border border-gray-800 rounded-xl p-3 mb-3">
+          <div class="flex items-center justify-between text-[11px] font-mono text-gray-400 mb-1.5">
+            <span>当前窗口点积计算过程 (Dot Product)</span>
+            <span id="dotTargetCoord" class="text-neonGreen">→ 输出位置 (0, 0)</span>
+          </div>
+          <div id="dotProductDetail" class="font-mono text-xs text-gray-200 leading-relaxed space-y-1.5 overflow-x-auto">
+            <!-- 动态填充点积表达式 -->
+          </div>
+        </div>
+      </div>
+
+      <!-- 输出特征图 Output Feature Map -->
+      <div>
+        <div class="flex items-center justify-between text-xs font-mono mb-2">
+          <span class="text-gray-300 font-semibold">输出特征图 Output (<span id="outShapeText">2 × 3 × 3</span>)</span>
+          <span class="text-[11px] text-neonGreen">高亮格为当前 GEMM 写入位置</span>
+        </div>
+        <div id="outputMapsContainer" class="grid grid-cols-2 gap-3">
+          <!-- 动态渲染 Output Filter 0 & Filter 1 -->
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <script>
+    /**
+     * 核心应用状态与配置
+     */
+    const state = {
+      H: 4,              // 输入特征图高度 (假设 H = W)
+      W: 4,              // 输入特征图宽度
+      C_in: 2,           // 输入通道数 (1 或 2)
+      K: 2,              // 卷积核尺寸 (2 或 3)
+      S: 1,              // 步长 Stride (1 或 2)
+      P: 0,              // 填充 Padding (0 或 1)
+      C_out: 2,          // 输出通道数固定为 2，演示多行权重矩阵 GEMM
+      valueMode: 'seq',  // 'seq' (1,2,3...) 或 'rand'
+      inputData: [],     // 3D 数组 [c][h][w]
+      kernelData: [],    // 4D 数组 [cout][cin][kh][kw]
+      currentStep: 0,    // 当前滑动窗口索引 (0 .. H_out*W_out - 1)
+      isPlaying: false,  // 自动播放标志
+      playTimer: null,
+      // 悬停双向追踪状态
+      hoverSource: null  // { type: 'input', c, h, w } 或 { type: 'col', row, col, c, h, w }
+    };
+
+    // 窗口内元素的专属调色板（最多 3x3 = 9 个位置），用于视觉对齐核内偏移
+    const PATCH_COLORS = [
+      { border: '#00FF88', bg: 'rgba(0, 255, 136, 0.16)', text: '#00FF88', badge: '#00FF88' },
+      { border: '#00D8FF', bg: 'rgba(0, 216, 255, 0.16)', text: '#00D8FF', badge: '#00D8FF' },
+      { border: '#A855F7', bg: 'rgba(168, 85, 247, 0.18)', text: '#C084FC', badge: '#A855F7' },
+      { border: '#FFB020', bg: 'rgba(255, 176, 32, 0.16)', text: '#FBBF24', badge: '#FFB020' },
+      { border: '#F43F5E', bg: 'rgba(244, 63, 94, 0.16)', text: '#FB7185', badge: '#F43F5E' },
+      { border: '#10B981', bg: 'rgba(16, 185, 129, 0.16)', text: '#34D399', badge: '#10B981' },
+      { border: '#38BDF8', bg: 'rgba(56, 189, 248, 0.16)', text: '#7DD3FC', badge: '#38BDF8' },
+      { border: '#EC4899', bg: 'rgba(236, 72, 153, 0.16)', text: '#F472B6', badge: '#EC4899' },
+      { border: '#EAB308', bg: 'rgba(234, 179, 8, 0.16)', text: '#FDE047', badge: '#EAB308' }
+    ];
+
+    /**
+     * 初始化/重新生成输入张量与卷积核权重
+     */
+    function generateTensors() {
+      let counter = 1;
+      state.inputData = [];
+      for (let c = 0; c < state.C_in; c++) {
+        const channelGrid = [];
+        for (let h = 0; h < state.H; h++) {
+          const row = [];
+          for (let w = 0; w < state.W; w++) {
+            if (state.valueMode === 'seq') {
+              row.push(counter++);
+            } else {
+              row.push(Math.floor(Math.random() * 9) + 1);
+            }
+          }
+          channelGrid.push(row);
+        }
+        state.inputData.push(channelGrid);
+      }
+
+      // 生成简洁整数权重（-1, 0, 1, 2）便于心算验证 GEMM 点积
+      const presetWeights = [1, 0, -1, 2, 1, -1, 0, 1, 2];
+      state.kernelData = [];
+      for (let co = 0; co < state.C_out; co++) {
+        const kChannels = [];
+        for (let ci = 0; ci < state.C_in; ci++) {
+          const kGrid = [];
+          for (let kh = 0; kh < state.K; kh++) {
+            const kRow = [];
+            for (let kw = 0; kw < state.K; kw++) {
+              const idx = (co * 7 + ci * 3 + kh * state.K + kw) % presetWeights.length;
+              kRow.push(presetWeights[idx]);
+            }
+            kGrid.push(kRow);
+          }
+          kChannels.push(kGrid);
+        }
+        state.kernelData.push(kChannels);
+      }
+    }
+
+    /**
+     * 计算当前超参数下的 im2col 完整数据结构与映射表
+     */
+    function computeIm2Col() {
+      const { H, W, C_in, K, S, P, C_out, inputData, kernelData } = state;
+      const H_pad = H + 2 * P;
+      const W_pad = W + 2 * P;
+
+      // 合法输出尺寸检查
+      const H_out = Math.floor((H + 2 * P - K) / S) + 1;
+      const W_out = Math.floor((W + 2 * P - K) / S) + 1;
+      const numRows = C_in * K * K;
+      const numCols = H_out * W_out;
+
+      // 构建 im2col 矩阵：rows × cols
+      // 每个单元格记录 value 以及它在 padded 特征图中的源坐标 (c, ph, pw) 与原始坐标 (origH, origW)
+      const colMatrix = Array.from({ length: numRows }, () => Array(numCols).fill(null));
+      const rowMeta = [];
+
+      for (let c = 0; c < C_in; c++) {
+        for (let kh = 0; kh < K; kh++) {
+          for (let kw = 0; kw < K; kw++) {
+            rowMeta.push({
+              c,
+              kh,
+              kw,
+              patchIdx: kh * K + kw
+            });
+          }
+        }
+      }
+
+      const colMeta = [];
+      for (let oh = 0; oh < H_out; oh++) {
+        for (let ow = 0; ow < W_out; ow++) {
+          const colIdx = oh * W_out + ow;
+          const startH = oh * S;
+          const startW = ow * S;
+          colMeta.push({ oh, ow, startH, startW });
+
+          for (let r = 0; r < numRows; r++) {
+            const { c, kh, kw } = rowMeta[r];
+            const ph = startH + kh;
+            const pw = startW + kw;
+            const origH = ph - P;
+            const origW = pw - P;
+            const isPad = origH < 0 || origH >= H || origW < 0 || origW >= W;
+            const val = isPad ? 0 : inputData[c][origH][origW];
+
+            colMatrix[r][colIdx] = {
+              val,
+              c,
+              ph,
+              pw,
+              origH,
+              origW,
+              isPad,
+              row: r,
+              col: colIdx
+            };
+          }
+        }
+      }
+
+      // 构建拉平的卷积核矩阵 W_row: [C_out × numRows]
+      const wMatrix = [];
+      for (let co = 0; co < C_out; co++) {
+        const wRow = [];
+        for (let r = 0; r < numRows; r++) {
+          const { c, kh, kw } = rowMeta[r];
+          wRow.push(kernelData[co][c][kh][kw]);
+        }
+        wMatrix.push(wRow);
+      }
+
+      // 执行 GEMM: Y_flat[co][col] = sum_r (W[co][r] * colMatrix[r][col].val)
+      const yFlat = Array.from({ length: C_out }, () => Array(numCols).fill(0));
+      for (let co = 0; co < C_out; co++) {
+        for (let col = 0; col < numCols; col++) {
+          let sum = 0;
+          for (let r = 0; r < numRows; r++) {
+            sum += wMatrix[co][r] * colMatrix[r][col].val;
+          }
+          yFlat[co][col] = sum;
+        }
+      }
+
+      return {
+        H_pad,
+        W_pad,
+        H_out,
+        W_out,
+        numRows,
+        numCols,
+        colMatrix,
+        rowMeta,
+        colMeta,
+        wMatrix,
+        yFlat
+      };
+    }
+
+    /**
+     * 更新维度数学公式与内存膨胀统计面板
+     */
+    function renderMetrics(computed) {
+      const { H, W, C_in, K, S, P } = state;
+      const { H_out, W_out, numRows, numCols } = computed;
+
+      document.getElementById('formulaOutputDim').textContent = `${H_out} × ${W_out} = ${numCols} 列`;
+      document.getElementById('formulaOutputDetail').textContent = `⌊(${H} + 2×${P} - ${K})/${S}⌋ + 1 = ${H_out}`;
+
+      document.getElementById('formulaColShape').textContent = `${numRows} 行 × ${numCols} 列`;
+      document.getElementById('formulaColDetail').textContent = `(${C_in}×${K}²) × (${H_out}×${W_out})`;
+
+      const origElements = C_in * H * W;
+      const expandedElements = numRows * numCols;
+      const ratio = (expandedElements / origElements).toFixed(2);
+
+      document.getElementById('formulaMemRatio').textContent = `${ratio}× (${expandedElements} / ${origElements})`;
+      const badge = document.getElementById('memoryBadge');
+      if (parseFloat(ratio) > 1.0) {
+        badge.textContent = `重叠复制 +${((ratio - 1) * 100).toFixed(0)}%`;
+        badge.className = 'px-1.5 py-0.5 rounded text-[10px] font-mono bg-neonAmber/15 text-neonAmber border border-neonAmber/30';
+      } else {
+        badge.textContent = '无额外膨胀';
+        badge.className = 'px-1.5 py-0.5 rounded text-[10px] font-mono bg-neonGreen/15 text-neonGreen border border-neonGreen/30';
+      }
+
+      // 同步顶部进度条与步数文本
+      const slider = document.getElementById('stepSlider');
+      slider.max = Math.max(0, numCols - 1);
+      if (state.currentStep >= numCols) {
+        state.currentStep = 0;
+      }
+      slider.value = state.currentStep;
+      document.getElementById('stepIndicator').textContent = `Step ${state.currentStep + 1} / ${numCols}`;
+    }
+
+    /**
+     * 渲染左侧：带 Padding 边框与滑动窗口高亮的输入特征图
+     */
+    function renderInputFeatureMaps(computed) {
+      const { H, W, C_in, K, P, inputData, currentStep, hoverSource } = state;
+      const { H_pad, W_pad, colMeta } = computed;
+      const activeWin = colMeta[currentStep];
+
+      document.getElementById('inputTensorSub').textContent =
+        `Shape: [C=${C_in}, H=${H}, W=${W}]` + (P > 0 ? ` → Padded [${H_pad}×${W_pad}]` : '');
+
+      const container = document.getElementById('inputChannelsContainer');
+      container.innerHTML = '';
+
+      // 格子尺寸自适应
+      const cellSizeClass = H_pad >= 6 ? 'w-10 h-10 text-xs' : (H_pad === 5 ? 'w-11 h-11 text-xs' : 'w-12 h-12 text-sm');
+
+      for (let c = 0; c < C_in; c++) {
+        const channelWrapper = document.createElement('div');
+        channelWrapper.className = 'bg-bgBase/75 border border-gray-800/90 rounded-xl p-3 flex flex-col items-center';
+
+        const header = document.createElement('div');
+        header.className = 'w-full flex items-center justify-between text-xs font-mono mb-2 px-1';
+        header.innerHTML = `
+          <span class="text-gray-300 font-semibold">Channel #${c}</span>
+          <span class="text-[11px] text-gray-500">窗口起点: (${activeWin.startH}, ${activeWin.startW})</span>
+        `;
+        channelWrapper.appendChild(header);
+
+        const grid = document.createElement('div');
+        grid.className = 'grid gap-1.5';
+        grid.style.gridTemplateColumns = `repeat(${W_pad}, minmax(0, 1fr))`;
+
+        for (let ph = 0; ph < H_pad; ph++) {
+          for (let pw = 0; pw < W_pad; pw++) {
+            const origH = ph - P;
+            const origW = pw - P;
+            const isPad = origH < 0 || origH >= H || origW < 0 || origW >= W;
+            const val = isPad ? 0 : inputData[c][origH][origW];
+
+            // 判断是否在当前滑动窗口内
+            const inWindow =
+              ph >= activeWin.startH &&
+              ph < activeWin.startH + K &&
+              pw >= activeWin.startW &&
+              pw < activeWin.startW + K;
+
+            const kh = ph - activeWin.startH;
+            const kw = pw - activeWin.startW;
+            const patchIdx = inWindow ? kh * K + kw : -1;
+            const pColor = inWindow ? PATCH_COLORS[patchIdx % PATCH_COLORS.length] : null;
+
+            // 判断是否命中鼠标双向追踪高亮
+            const isHoveredPixel =
+              hoverSource &&
+              hoverSource.c === c &&
+              hoverSource.ph === ph &&
+              hoverSource.pw === pw;
+
+            const cell = document.createElement('div');
+            cell.className = `${cellSizeClass} relative rounded-lg flex flex-col items-center justify-center font-mono select-none cursor-pointer cell-transition ` +
+              (isPad
+                ? 'border border-dashed border-gray-600/80 bg-gray-900/40 text-gray-500'
+                : 'border border-gray-700/90 bg-bgCard text-gray-100');
+
+            if (inWindow) {
+              cell.style.borderColor = pColor.border;
+              cell.style.backgroundColor = pColor.bg;
+              cell.style.borderWidth = '2px';
+            }
+
+            if (isHoveredPixel) {
+              cell.style.borderColor = '#FFB020';
+              cell.style.backgroundColor = 'rgba(255, 176, 32, 0.28)';
+              cell.style.transform = 'scale(1.08)';
+              cell.style.zIndex = '10';
+              cell.classList.add('glow-amber');
+            }
+
+            // 数值显示
+            const valSpan = document.createElement('span');
+            valSpan.className = 'font-bold leading-none';
+            if (inWindow) valSpan.style.color = pColor.text;
+            if (isHoveredPixel) valSpan.style.color = '#FFF';
+            valSpan.textContent = val;
+            cell.appendChild(valSpan);
+
+            // 左上角坐标标签
+            const coordSpan = document.createElement('span');
+            coordSpan.className = 'text-[9px] leading-none mt-1 opacity-65';
+            coordSpan.textContent = isPad ? 'pad' : `${origH},${origW}`;
+            cell.appendChild(coordSpan);
+
+            // 右上角核内序号角标 (#0 ~ #K²-1)
+            if (inWindow) {
+              const badge = document.createElement('span');
+              badge.className = 'absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full text-[9px] font-bold flex items-center justify-center text-bgBase shadow';
+              badge.style.backgroundColor = pColor.badge;
+              badge.textContent = patchIdx;
+              cell.appendChild(badge);
+            }
+
+            // 绑定悬停事件：高亮 im2col 矩阵中所有复制了该像素的单元格
+            cell.addEventListener('mouseenter', () => {
+              state.hoverSource = { type: 'input', c, ph, pw, origH, origW, isPad, val };
+              updateHoverEffectsOnly(computed);
+            });
+            cell.addEventListener('mouseleave', () => {
+              state.hoverSource = null;
+              updateHoverEffectsOnly(computed);
+            });
+
+            grid.appendChild(cell);
+          }
+        }
+
+        channelWrapper.appendChild(grid);
+        container.appendChild(channelWrapper);
+      }
+    }
+
+    /**
+     * 渲染中间：im2col 展开后的二维矩阵
+     */
+    function renderIm2ColMatrix(computed) {
+      const { currentStep, hoverSource } = state;
+      const { numRows, numCols, colMatrix, rowMeta, colMeta } = computed;
+
+      document.getElementById('colMatrixSub').textContent =
+        `Shape: [${numRows} × ${numCols}] · 每一列是一个展平的感受野`;
+      document.getElementById('activeColLabel').textContent =
+        `当前列: Col #${currentStep} (out ${colMeta[currentStep].oh},${colMeta[currentStep].ow})`;
+
+      const container = document.getElementById('im2colMatrixContainer');
+      container.innerHTML = '';
+
+      const table = document.createElement('table');
+      table.className = 'border-collapse font-mono text-xs';
+
+      // 表头：列索引 (点击可直接跳转到对应 Step)
+      const thead = document.createElement('thead');
+      const headRow = document.createElement('tr');
+      const cornerTh = document.createElement('th');
+      cornerTh.className = 'p-1 text-[10px] text-gray-500 font-normal text-left pr-2';
+      cornerTh.textContent = 'c,(kh,kw)';
+      headRow.appendChild(cornerTh);
+
+      for (let col = 0; col < numCols; col++) {
+        const th = document.createElement('th');
+        const isActiveCol = col === currentStep;
+        th.className = `px-1.5 py-1 text-[10px] rounded-t cursor-pointer transition select-none ` +
+          (isActiveCol
+            ? 'bg-neonCyan/20 text-neonCyan font-bold border-b-2 border-neonCyan'
+            : 'text-gray-400 hover:text-white hover:bg-gray-800');
+        th.textContent = `C${col}`;
+        th.title = `点击切换到第 ${col + 1} 个滑动窗口 (${colMeta[col].oh}, ${colMeta[col].ow})`;
+        th.addEventListener('click', () => {
+          stopAutoPlay();
+          state.currentStep = col;
+          renderAll();
+        });
+        headRow.appendChild(th);
+      }
+      thead.appendChild(headRow);
+      table.appendChild(thead);
+
+      // 表体：每行代表 (c, kh, kw)
+      const tbody = document.createElement('tbody');
+      const cellCompact = numCols > 9 || numRows > 12 ? 'w-7 h-7 text-[11px]' : 'w-8 h-8 text-xs';
+
+      for (let r = 0; r < numRows; r++) {
+        const tr = document.createElement('tr');
+        const meta = rowMeta[r];
+        const pColor = PATCH_COLORS[meta.patchIdx % PATCH_COLORS.length];
+
+        // 行标签
+        const rowLabel = document.createElement('td');
+        rowLabel.className = 'pr-2 py-0.5 text-[10px] text-gray-400 whitespace-nowrap select-none';
+        rowLabel.innerHTML = `<span class="text-gray-500">c${meta.c}</span>·<span style="color:${pColor.text}">(${meta.kh},${meta.kw})</span>`;
+        tr.appendChild(rowLabel);
+
+        for (let col = 0; col < numCols; col++) {
+          const item = colMatrix[r][col];
+          const isActiveCol = col === currentStep;
+          const isSameSourcePixel =
+            hoverSource &&
+            hoverSource.c === item.c &&
+            hoverSource.ph === item.ph &&
+            hoverSource.pw === item.pw;
+
+          const td = document.createElement('td');
+          td.className = 'p-0.5';
+
+          const box = document.createElement('div');
+          box.dataset.r = r;
+          box.dataset.col = col;
+          box.className = `${cellCompact} rounded flex items-center justify-center font-semibold cursor-pointer cell-transition select-none ` +
+            (item.isPad ? 'text-gray-500 ' : 'text-gray-200 ') +
+            (isActiveCol ? 'border-2 ' : 'border border-gray-800 bg-bgCard/80');
+
+          if (isActiveCol) {
+            box.style.borderColor = pColor.border;
+            box.style.backgroundColor = pColor.bg;
+            box.style.color = '#FFFFFF';
+          }
+
+          if (isSameSourcePixel) {
+            box.style.borderColor = '#FFB020';
+            box.style.backgroundColor = 'rgba(255, 176, 32, 0.32)';
+            box.style.color = '#FFFFFF';
+            box.style.transform = 'scale(1.1)';
+            box.classList.add('glow-amber');
+          }
+
+          box.textContent = item.val;
+
+          box.addEventListener('mouseenter', () => {
+            state.hoverSource = {
+              type: 'col',
+              row: r,
+              col,
+              c: item.c,
+              ph: item.ph,
+              pw: item.pw,
+              origH: item.origH,
+              origW: item.origW,
+              isPad: item.isPad,
+              val: item.val
+            };
+            updateHoverEffectsOnly(computed);
+          });
+          box.addEventListener('mouseleave', () => {
+            state.hoverSource = null;
+            updateHoverEffectsOnly(computed);
+          });
+
+          td.appendChild(box);
+          tr.appendChild(td);
+        }
+        tbody.appendChild(tr);
+      }
+
+      table.appendChild(tbody);
+      container.appendChild(table);
+    }
+
+    /**
+     * 渲染右侧：卷积核权重矩阵、当前点积明细与输出特征图
+     */
+    function renderGemmAndOutput(computed) {
+      const { C_out, currentStep } = state;
+      const { H_out, W_out, numRows, colMatrix, colMeta, wMatrix, yFlat } = computed;
+      const activeOut = colMeta[currentStep];
+
+      document.getElementById('wColsCount').textContent = numRows;
+      document.getElementById('outShapeText').textContent = `${C_out} × ${H_out} × ${W_out}`;
+      document.getElementById('dotTargetCoord').textContent = `→ 写入 Output[:, ${activeOut.oh}, ${activeOut.ow}]`;
+
+      // 1. 渲染权重矩阵 W (2 × numRows)
+      const wContainer = document.getElementById('kernelMatrixContainer');
+      const wTable = document.createElement('table');
+      wTable.className = 'w-full border-collapse font-mono text-xs text-center';
+
+      for (let co = 0; co < C_out; co++) {
+        const tr = document.createElement('tr');
+        const labelTd = document.createElement('td');
+        labelTd.className = 'py-1 pr-2 text-left text-[11px] font-semibold whitespace-nowrap ' +
+          (co === 0 ? 'text-neonGreen' : 'text-neonPurple');
+        labelTd.textContent = `Kernel #${co}`;
+        tr.appendChild(labelTd);
+
+        for (let r = 0; r < numRows; r++) {
+          const td = document.createElement('td');
+          td.className = 'p-0.5';
+          const pill = document.createElement('div');
+          pill.className = 'px-1.5 py-1 rounded bg-bgCard border border-gray-700/80 text-gray-200 font-semibold min-w-[26px]';
+          pill.textContent = wMatrix[co][r];
+          td.appendChild(pill);
+          tr.appendChild(td);
+        }
+        wTable.appendChild(tr);
+      }
+      wContainer.innerHTML = '';
+      wContainer.appendChild(wTable);
+
+      // 2. 渲染当前列点积计算明细
+      const dotContainer = document.getElementById('dotProductDetail');
+      dotContainer.innerHTML = '';
+      for (let co = 0; co < C_out; co++) {
+        const terms = [];
+        for (let r = 0; r < numRows; r++) {
+          const wVal = wMatrix[co][r];
+          const xVal = colMatrix[r][currentStep].val;
+          terms.push(`(${wVal}×${xVal})`);
+        }
+        const line = document.createElement('div');
+        line.className = 'whitespace-nowrap';
+        const badgeColor = co === 0 ? 'text-neonGreen' : 'text-neonPurple';
+        const exprStr = terms.length > 8
+          ? `${terms.slice(0, 4).join('+')} + ... + ${terms.slice(-2).join('+')}`
+          : terms.join(' + ');
+        line.innerHTML = `
+          <span class="${badgeColor} font-bold">Out[${co}][${activeOut.oh},${activeOut.ow}]</span>
+          <span class="text-gray-500"> = </span>
+          <span class="text-gray-300">${exprStr}</span>
+          <span class="text-gray-500"> = </span>
+          <span class="px-1.5 py-0.5 rounded bg-gray-800 ${badgeColor} font-bold">${yFlat[co][currentStep]}</span>
+        `;
+        dotContainer.appendChild(line);
+      }
+
+      // 3. 渲染输出特征图 Output Feature Maps
+      const outContainer = document.getElementById('outputMapsContainer');
+      outContainer.innerHTML = '';
+
+      for (let co = 0; co < C_out; co++) {
+        const card = document.createElement('div');
+        card.className = 'bg-bgBase/85 border border-gray-800 rounded-xl p-2.5 flex flex-col items-center';
+
+        const title = document.createElement('div');
+        title.className = 'w-full flex items-center justify-between text-[11px] font-mono mb-2';
+        title.innerHTML = `
+          <span class="${co === 0 ? 'text-neonGreen' : 'text-neonPurple'} font-semibold">Output Ch #${co}</span>
+          <span class="text-gray-500">${H_out}×${W_out}</span>
+        `;
+        card.appendChild(title);
+
+        const grid = document.createElement('div');
+        grid.className = 'grid gap-1.5';
+        grid.style.gridTemplateColumns = `repeat(${W_out}, minmax(0, 1fr))`;
+
+        for (let oh = 0; oh < H_out; oh++) {
+          for (let ow = 0; ow < W_out; ow++) {
+            const flatIdx = oh * W_out + ow;
+            const isCurrentTarget = flatIdx === currentStep;
+            const isComputed = flatIdx <= currentStep;
+
+            const cell = document.createElement('div');
+            cell.className = 'w-9 h-9 rounded-lg flex items-center justify-center font-mono text-xs font-bold cursor-pointer cell-transition ' +
+              (isCurrentTarget
+                ? (co === 0
+                    ? 'bg-neonGreen/20 border-2 border-neonGreen text-neonGreen glow-green scale-105'
+                    : 'bg-neonPurple/20 border-2 border-neonPurple text-purple-300 scale-105')
+                : isComputed
+                  ? 'bg-bgCard border border-gray-700 text-gray-200 hover:border-gray-500'
+                  : 'bg-bgCard/40 border border-gray-800/80 text-gray-500 hover:border-gray-600');
+
+            cell.textContent = yFlat[co][flatIdx];
+            cell.title = `点击跳转到输出 (${oh}, ${ow}) 对应的滑动窗口`;
+            cell.addEventListener('click', () => {
+              stopAutoPlay();
+              state.currentStep = flatIdx;
+              renderAll();
+            });
+            grid.appendChild(cell);
+          }
+        }
+
+        card.appendChild(grid);
+        outContainer.appendChild(card);
+      }
+    }
+
+    /**
+     * 轻量级悬停状态更新（无需重建整个 DOM，避免闪烁并统计复制次数）
+     */
+    function updateHoverEffectsOnly(computed) {
+      const banner = document.getElementById('hoverTrackerBanner');
+      const { hoverSource } = state;
+
+      if (!hoverSource) {
+        banner.innerHTML = `<span>💡 将鼠标悬停在任意格子上查看双向拷贝追踪</span>`;
+        banner.className = 'mb-3 px-3 py-2 rounded-lg bg-bgBase border border-gray-800 text-xs font-mono text-gray-400 flex items-center justify-between min-h-[36px]';
+      } else {
+        // 统计该像素在 im2col 矩阵中被复制了多少份
+        let copyCount = 0;
+        const { numRows, numCols, colMatrix } = computed;
+        for (let r = 0; r < numRows; r++) {
+          for (let col = 0; col < numCols; col++) {
+            const item = colMatrix[r][col];
+            if (item.c === hoverSource.c && item.ph === hoverSource.ph && item.pw === hoverSource.pw) {
+              copyCount++;
+            }
+          }
+        }
+        const posLabel = hoverSource.isPad
+          ? `Channel #${hoverSource.c} Padding区 (val=0)`
+          : `Channel #${hoverSource.c} [${hoverSource.origH}, ${hoverSource.origW}] (val=${hoverSource.val})`;
+
+        banner.className = 'mb-3 px-3 py-2 rounded-lg bg-neonAmber/10 border border-neonAmber/40 text-xs font-mono text-amber-200 flex items-center justify-between min-h-[36px]';
+        banner.innerHTML = `
+          <span>🔍 源像素: <strong class="text-white">${posLabel}</strong></span>
+          <span class="px-2 py-0.5 rounded bg-neonAmber/20 text-neonAmber font-bold">在 im2col 中被复制 ${copyCount} 份</span>
+        `;
+      }
+
+      renderInputFeatureMaps(computed);
+      renderIm2ColMatrix(computed);
+    }
+
+    /**
+     * 全量渲染入口
+     */
+    function renderAll() {
+      const computed = computeIm2Col();
+      renderMetrics(computed);
+      renderInputFeatureMaps(computed);
+      renderIm2ColMatrix(computed);
+      renderGemmAndOutput(computed);
+    }
+
+    /**
+     * 自动播放控制
+     */
+    function startAutoPlay() {
+      if (state.isPlaying) return;
+      state.isPlaying = true;
+      document.getElementById('playIcon').textContent = '⏸';
+      document.getElementById('playText').textContent = '暂停播放';
+
+      state.playTimer = setInterval(() => {
+        const computed = computeIm2Col();
+        state.currentStep = (state.currentStep + 1) % computed.numCols;
+        renderAll();
+      }, 1100);
+    }
+
+    function stopAutoPlay() {
+      state.isPlaying = false;
+      document.getElementById('playIcon').textContent = '▶';
+      document.getElementById('playText').textContent = '自动播放';
+      if (state.playTimer) {
+        clearInterval(state.playTimer);
+        state.playTimer = null;
+      }
+    }
+
+    /**
+     * 绑定按钮组单选高亮与事件
+     */
+    function setupOptionGroup(containerId, stateKey, onChangeCallback) {
+      const container = document.getElementById(containerId);
+      const buttons = container.querySelectorAll('.opt-btn');
+
+      buttons.forEach(btn => {
+        btn.addEventListener('click', () => {
+          const val = parseInt(btn.dataset.val, 10);
+          if (state[stateKey] === val) return;
+
+          stopAutoPlay();
+          state[stateKey] = val;
+          state.currentStep = 0;
+          state.hoverSource = null;
+
+          // 更新按钮选中样式
+          buttons.forEach(b => {
+            b.className = 'opt-btn py-1 rounded text-xs font-mono border border-gray-700 bg-bgCard text-gray-300 hover:border-gray-500 transition';
+          });
+          btn.className = 'opt-btn py-1 rounded text-xs font-mono border border-neonGreen bg-neonGreen/15 text-neonGreen font-semibold transition';
+
+          if (onChangeCallback) onChangeCallback();
+          renderAll();
+        });
+      });
+    }
+
+    // 初始化事件绑定
+    window.addEventListener('DOMContentLoaded', () => {
+      setupOptionGroup('ctrlInputSize', 'H', () => {
+        state.W = state.H;
+        generateTensors();
+      });
+      setupOptionGroup('ctrlChannels', 'C_in', () => {
+        generateTensors();
+      });
+      setupOptionGroup('ctrlKernel', 'K', () => {
+        generateTensors();
+      });
+      setupOptionGroup('ctrlStride', 'S');
+      setupOptionGroup('ctrlPadding', 'P');
+
+      // 数值模式按钮
+      document.getElementById('btnSeqValues').addEventListener('click', () => {
+        state.valueMode = 'seq';
+        generateTensors();
+        renderAll();
+      });
+      document.getElementById('btnRandValues').addEventListener('click', () => {
+        state.valueMode = 'rand';
+        generateTensors();
+        renderAll();
+      });
+
+      // 步进控制按钮
+      document.getElementById('btnPrev').addEventListener('click', () => {
+        stopAutoPlay();
+        const computed = computeIm2Col();
+        state.currentStep = (state.currentStep - 1 + computed.numCols) % computed.numCols;
+        renderAll();
+      });
+
+      document.getElementById('btnNext').addEventListener('click', () => {
+        stopAutoPlay();
+        const computed = computeIm2Col();
+        state.currentStep = (state.currentStep + 1) % computed.numCols;
+        renderAll();
+      });
+
+      document.getElementById('btnPlay').addEventListener('click', () => {
+        if (state.isPlaying) {
+          stopAutoPlay();
+        } else {
+          startAutoPlay();
+        }
+      });
+
+      document.getElementById('stepSlider').addEventListener('input', (e) => {
+        stopAutoPlay();
+        state.currentStep = parseInt(e.target.value, 10);
+        renderAll();
+      });
+
+      // 键盘左右方向键快捷步进
+      window.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowLeft') {
+          document.getElementById('btnPrev').click();
+        } else if (e.key === 'ArrowRight') {
+          document.getElementById('btnNext').click();
+        } else if (e.key === ' ') {
+          e.preventDefault();
+          document.getElementById('btnPlay').click();
+        }
+      });
+
+      // 首次初始化数据与渲染
+      generateTensors();
+      renderAll();
+    });
+  </script>
+</body>
+</html>
